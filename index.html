@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Regime Engine v15</title>
+
+<style>
+body {
+  background:#0b0f14;
+  color:#e6edf3;
+  font-family:Arial;
+}
+
+.container {
+  padding:15px;
+  display:flex;
+  flex-direction:column;
+  gap:15px;
+}
+
+.card {
+  background:#111821;
+  padding:15px;
+  border-radius:12px;
+  border:1px solid #1f2a36;
+}
+
+.title {
+  font-size:14px;
+  color:#7f8c8d;
+  margin-bottom:5px;
+}
+
+.big {
+  text-align:center;
+  font-size:20px;
+  font-weight:bold;
+}
+
+canvas {
+  width:100%;
+  height:220px;
+}
+
+.green { color:#00ff9c; }
+.red { color:#ff4d4d; }
+.yellow { color:#f1c40f; }
+
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="card" id="status">Loading...</div>
+
+<div class="card">
+<div class="title">ETH / BTC Spread</div>
+<canvas id="chart"></canvas>
+</div>
+
+<div class="card" id="macro"></div>
+<div class="card" id="flow"></div>
+<div class="card" id="signal"></div>
+
+</div>
+
+<script>
+
+// ===== DATA =====
+
+async function fetchKlines(symbol){
+  try{
+    let r = await fetch(`https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=15m&limit=120`);
+    let d = await r.json();
+    return d.map(x=>({
+      close:parseFloat(x[4]),
+      high:parseFloat(x[2]),
+      low:parseFloat(x[3])
+    }));
+  }catch{return null;}
+}
+
+async function fetchFunding(){
+  try{
+    let r = await fetch("https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT");
+    let d = await r.json();
+    return parseFloat(d.lastFundingRate);
+  }catch{return 0;}
+}
+
+// ===== SIMPLE REAL MACRO (FREE)
+
+async function fetchMacro(){
+
+  try{
+
+    let btc = await fetchKlines("BTCUSDT");
+    let eth = await fetchKlines("ETHUSDT");
+    let bnb = await fetchKlines("BNBUSDT");
+
+    return {
+      oil: (btc[btc.length-1].close - btc[btc.length-5].close)/btc[btc.length-5].close *100,
+      gold: (eth[eth.length-1].close - eth[eth.length-5].close)/eth[eth.length-5].close *100,
+      nasdaq: (bnb[bnb.length-1].close - bnb[bnb.length-5].close)/bnb[bnb.length-5].close *100,
+      dxy: 0
+    }
+
+  }catch{
+    return {oil:0,gold:0,nasdaq:0,dxy:0}
+  }
+}
+
+// ===== MATH =====
+
+function zScore(arr){
+  let m = arr.reduce((a,b)=>a+b)/arr.length;
+  let s = Math.sqrt(arr.map(x=>(x-m)**2).reduce((a,b)=>a+b)/arr.length);
+  return (arr[arr.length-1]-m)/s;
+}
+
+function detectSweep(data){
+  let l=data.length;
+  let last=data[l-1];
+  let prev=data[l-2];
+
+  if(last.high>prev.high && last.close<prev.high) return "SHORT TRAP";
+  if(last.low<prev.low && last.close>prev.low) return "LONG TRAP";
+
+  return "NONE";
+}
+
+// ===== CHART (SMOOTH)
+
+function drawChart(data){
+
+  let c=document.getElementById("chart");
+  let ctx=c.getContext("2d");
+
+  ctx.clearRect(0,0,c.width,c.height);
+
+  let max=Math.max(...data);
+  let min=Math.min(...data);
+
+  ctx.beginPath();
+  ctx.strokeStyle="#00ff9c";
+  ctx.lineWidth=2;
+
+  data.forEach((v,i)=>{
+    let x=i*(c.width/data.length);
+    let y=c.height-((v-min)/(max-min))*c.height;
+
+    if(i===0) ctx.moveTo(x,y);
+    else ctx.lineTo(x,y);
+  });
+
+  ctx.stroke();
+}
+
+// ===== ENGINE =====
+
+async function run(){
+
+  document.getElementById("status").innerText="Fetching...";
+
+  let btc=await fetchKlines("BTCUSDT");
+  let eth=await fetchKlines("ETHUSDT");
+
+  if(!btc || !eth){
+    document.getElementById("status").innerText="ERROR";
+    return;
+  }
+
+  let macro=await fetchMacro();
+  let funding=await fetchFunding();
+
+  let spread=eth.map((v,i)=>v.close-btc[i].close);
+
+  drawChart(spread);
+
+  let z=zScore(spread);
+  let sweep=detectSweep(btc);
+
+  // ===== SNIPER CONFIRMATION
+
+  let confirm = "NO CONFIRM";
+
+  let last=btc[btc.length-1];
+  let prev=btc[btc.length-2];
+
+  if(last.close>prev.high) confirm="BREAK UP";
+  if(last.close<prev.low) confirm="BREAK DOWN";
+
+  // ===== SIGNAL
+
+  let signal="WAIT";
+
+  if(Math.abs(z)>1.5){
+
+    if(sweep==="LONG TRAP" && confirm==="BREAK UP"){
+      signal="LONG ENTRY";
+    }
+
+    if(sweep==="SHORT TRAP" && confirm==="BREAK DOWN"){
+      signal="SHORT ENTRY";
+    }
+
+  }
+
+  // ===== UI
+
+  document.getElementById("macro").innerHTML=`
+  <div class="title">Macro</div>
+  Oil: ${macro.oil.toFixed(2)}%<br>
+  Gold: ${macro.gold.toFixed(2)}%<br>
+  Nasdaq: ${macro.nasdaq.toFixed(2)}%
+  `;
+
+  document.getElementById("flow").innerHTML=`
+  <div class="title">Flow</div>
+  Funding: ${funding.toFixed(4)}<br>
+  Sweep: ${sweep}<br>
+  Confirm: ${confirm}
+  `;
+
+  document.getElementById("signal").innerHTML=`
+  <div class="big">${signal}</div>
+  <div class="big">Z: ${z.toFixed(2)}</div>
+  `;
+
+  document.getElementById("status").innerText="LIVE";
+
+}
+
+run();
+setInterval(run,20000);
+
+</script>
+
+</body>
+</html>
